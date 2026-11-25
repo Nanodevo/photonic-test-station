@@ -5,16 +5,34 @@ as VISA resources (TCPIP::127.0.0.1::<port>::SOCKET), exactly as it would open
 a real laser or power meter, and speaks SCPI to them. The command set follows
 the shape of Keysight 816x lasers / N77xx power meters and Keithley SMUs,
 reduced to what the station needs.
+
+Errors behave as on a real SCPI instrument: a command or query the server does
+not understand produces no answer. Instead an entry goes into that
+instrument's error queue (-113 "Undefined header", -222 "Data out of range"),
+which the client reads with SYST:ERR? ("0,No error" when it is empty) and
+clears with *CLS.
 """
 from __future__ import annotations
 
 import re
 import socketserver
 import threading
+from collections import deque
 
 from .dut import DUT
 
 PORTS = {"laser": 5025, "power_meter": 5026, "smu": 5027, "prober": 5028}
+
+
+# what the instrument functions return for a command they reject, mapped to
+# the SCPI error that goes into the queue instead of an answer
+SCPI_ERRORS = {
+    "ERR:UNKNOWN": '-113,"Undefined header"',
+    "ERR:CHANNEL": '-222,"Data out of range"',
+}
+ERROR_QUERIES = {"SYST:ERR?", ":SYST:ERR?", "SYSTEM:ERROR?", ":SYSTEM:ERROR?",
+                 "SYST:ERR:NEXT?", ":SYST:ERR:NEXT?"}
+QUEUE_LEN = 10
 
 
 def _on(v: str) -> bool:
@@ -32,6 +50,18 @@ class Rack:
         self.laser_on = False
         self.pm_cal_nm = 1550.0
         self.smu_on = [False] * 4
+        self.errors = {k: deque() for k in PORTS}   # one SCPI error queue per instrument
+
+    def push_error(self, name: str, entry: str) -> None:
+        q = self.errors[name]
+        if len(q) >= QUEUE_LEN:                    # a full queue keeps its oldest entries
+            q[-1] = '-350,"Queue overflow"'
+        else:
+            q.append(entry)
+
+    def pop_error(self, name: str) -> str:
+        q = self.errors[name]
+        return q.popleft() if q else '0,"No error"'
 
     # ---------------------------------------------------------- laser
     def laser(self, cmd: str) -> str | None:
@@ -159,7 +189,7 @@ class Rack:
         return "ERR:UNKNOWN"
 
 
-def _make_handler(rack: Rack, fn):
+def _make_handler(rack: Rack, name: str, fn):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             while True:
@@ -171,7 +201,20 @@ def _make_handler(rack: Rack, fn):
                     if not cmd:
                         continue
                     with rack.lock:
-                        reply = fn(cmd)
+                        u = cmd.upper()
+                        if u in ERROR_QUERIES:
+                            reply = rack.pop_error(name)
+                        elif u == "*CLS":
+                            rack.errors[name].clear()
+                            fn(cmd)
+                            reply = None
+                        else:
+                            reply = fn(cmd)
+                            if reply is not None and reply.startswith("ERR:"):
+                                # a real instrument does not answer a rejected command:
+                                # it queues the error and stays silent
+                                rack.push_error(name, SCPI_ERRORS.get(reply, '-100,"Command error"'))
+                                reply = None
                     if reply is not None:
                         self.wfile.write((reply + "\n").encode())
     return Handler
@@ -189,7 +232,7 @@ def start(rack: Rack | None = None, host: str = "127.0.0.1", ports: dict | None 
     fns = {"laser": rack.laser, "power_meter": rack.power_meter, "smu": rack.smu, "prober": rack.prober}
     servers = {}
     for name, fn in fns.items():
-        srv = _Server((host, ports[name]), _make_handler(rack, fn))
+        srv = _Server((host, ports[name]), _make_handler(rack, name, fn))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         servers[name] = srv
     return rack, servers

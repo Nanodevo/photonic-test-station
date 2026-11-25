@@ -95,6 +95,9 @@ class Station:
             self.laser.set_wavelength(float(lam))
             rows.append([lam] + self.pm.read_all_dbm(channels))
         self.laser.output(False)
+        # readings are not checked one by one (that would double the traffic of a sweep);
+        # one look into the power meter's error queue at the end catches anything it rejected
+        self.pm.check_errors("after wavelength sweep")
         df = pd.DataFrame(rows, columns=["wavelength_nm"] + [CHANNEL_NAMES[c] for c in channels])
         df.attrs.update(dict(kind="wavelength_sweep", start_nm=start_nm, stop_nm=stop_nm, step_nm=step_nm,
                              laser_dbm=laser_dbm, seconds=round(time.time() - t0, 2)))
@@ -110,6 +113,7 @@ class Station:
             self.smu.set_current(ch, 0.0)
             self.smu.output(ch, False)
             out[f"heater{ch}"] = v / i if i > 0 else float("inf")
+        self.smu.check_errors("after heater resistance check")
         return out
 
     def heater_sweep(self, ring: int, currents_a, start_nm: float, stop_nm: float, step_nm: float,
@@ -131,6 +135,7 @@ class Station:
             frames.append(df)
         self.smu.set_current(ring, 0.0)
         self.smu.output(ring, False)
+        self.smu.check_errors("after heater sweep")
         out = pd.concat(frames, ignore_index=True)
         out.attrs.update(dict(kind="heater_sweep", ring=ring, channel=channel, start_nm=start_nm,
                               stop_nm=stop_nm, step_nm=step_nm, laser_dbm=laser_dbm))

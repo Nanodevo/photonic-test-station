@@ -71,8 +71,16 @@ The instruments are simulated; the SCPI command set is modelled on Keysight
 The physics is the analytic add-drop ring response with first-order
 dispersion; there is no RF path yet. The point of the repository is the
 station software: drivers, sweeps, analysis, database, acceptance limits and
-control charts, written so that the day a real probe station is on the other
-end of the cable, only the config changes.
+control charts. It is written for real instruments but has not been run on
+them: the command strings would have to be checked against each manual, a
+prober driver written and settling times added before it could.
+
+Errors are handled the way SCPI instruments report them. A rejected command
+gets no answer; the instrument records it in its error queue (`SYST:ERR?`).
+The drivers wait for every write with `*OPC?`, read the error queue after
+every write and once at the end of every sweep, and empty the input buffer
+when an answer arrives out of turn, so the connection stays usable after an
+error and a lot run marks that die for a retest instead of stopping.
 
 ## Layout
 
@@ -82,5 +90,6 @@ scripts/        rack, measure_die, measure_lot, spc_report
 config/         virtual.json (the rack), real.example.json (what a real station would look like)
 data/           waveguide numbers from the design; results.sqlite is created here
 docs/img/       figures written by the scripts
-tests/          pytest: analysis on synthetic traces, DUT physics, defect behaviour
+tests/          pytest: analysis on synthetic traces, DUT physics, defect behaviour,
+                driver error handling against a private virtual rack
 ```
